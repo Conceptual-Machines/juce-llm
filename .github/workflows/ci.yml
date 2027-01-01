@@ -43,6 +43,9 @@ jobs:
       - name: Test (offline — payload building and response parsing)
         run: ./build/juce_llm_test_artefacts/Release/juce_llm_test
 
+      - name: Test (agents, offline)
+        run: ./build/juce_agents_test_artefacts/Release/juce_agents_test
+
       - name: Test (cloud providers)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

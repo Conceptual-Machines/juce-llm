@@ -1,47 +1,117 @@
 namespace llm {
 
+namespace {
+constexpr int kDefaultMaxRedirects = 5;  // what juce::URL::InputStreamOptions follows
+
+/** Cancels a web stream from its own thread, since connecting and reading both block. */
+class CancellationWatch {
+  public:
+    CancellationWatch(juce::WebInputStream& stream, const CancellationToken& token) {
+        if (!token.canBeCancelled())
+            return;
+        thread_ = std::thread([this, &stream, token] {
+            constexpr int pollMs = 50;
+            while (!finished_.wait(pollMs))
+                if (token.isCancellationRequested()) {
+                    stream.cancel();
+                    return;
+                }
+        });
+    }
+
+    ~CancellationWatch() {
+        finished_.signal();
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    CancellationWatch(const CancellationWatch&) = delete;
+    CancellationWatch& operator=(const CancellationWatch&) = delete;
+
+  private:
+    juce::WaitableEvent finished_{true};
+    std::thread thread_;
+};
+
+/** One POST to a provider, which the request's token can cancel at any point. */
+class HttpPost {
+  public:
+    HttpPost(const juce::String& url, const juce::String& body, juce::StringPairArray headers,
+             const ProviderConfig& config, const CancellationToken& cancellation)
+        : cancellation_(cancellation),
+          stream_(juce::URL(url).withPOSTData(body), false),
+          watch_(stream_, cancellation) {
+        if (config.userAgent.isNotEmpty() && !headers.containsKey("User-Agent"))
+            headers.set("User-Agent", config.userAgent);
+
+        juce::String headerString;
+        for (const auto& key : headers.getAllKeys())
+            headerString += key + ": " + headers[key] + "\r\n";
+
+        stream_.withExtraHeaders(headerString);
+        stream_.withNumRedirectsToFollow(kDefaultMaxRedirects);
+        if (config.connectionTimeoutMs > 0)
+            stream_.withConnectionTimeout(config.connectionTimeoutMs);
+
+        connected_ = !wasCancelled() && stream_.connect(nullptr) && !stream_.isError();
+    }
+
+    bool isConnected() const {
+        return connected_;
+    }
+
+    bool wasCancelled() const {
+        return cancellation_.isCancellationRequested();
+    }
+
+    bool succeeded() {
+        const int status = stream_.getStatusCode();
+        return status >= 200 && status < 300;
+    }
+
+    /** What went wrong, reading the provider's message when it sent one. */
+    juce::String describeFailure(const juce::String& endpoint) {
+        if (!connected_)
+            return wasCancelled() ? juce::String("Cancelled") : "Failed to connect to " + endpoint;
+        const auto message = stream_.readEntireStreamAsString().substring(0, 500);
+        return wasCancelled() ? juce::String("Cancelled")
+                              : "HTTP " + juce::String(stream_.getStatusCode()) + ": " + message;
+    }
+
+    juce::WebInputStream& stream() {
+        return stream_;
+    }
+
+  private:
+    const CancellationToken& cancellation_;
+    juce::WebInputStream stream_;
+    CancellationWatch watch_;
+    bool connected_ = false;
+};
+
+double secondsSince(double startMs) {
+    return (juce::Time::getMillisecondCounterHiRes() - startMs) / 1000.0;
+}
+}  // namespace
+
 Response LLMClient::sendRequest(const Request& request) const {
     Response response;
-    auto startTime = juce::Time::getMillisecondCounterHiRes();
+    const auto startTime = juce::Time::getMillisecondCounterHiRes();
 
-    auto body = buildRequestBody(request);
-    auto url = juce::URL(getEndpointUrl()).withPOSTData(body);
-    auto headers = getHeaders();
-
-    // Inject User-Agent if configured
-    if (config_.userAgent.isNotEmpty() && !headers.containsKey("User-Agent"))
-        headers.set("User-Agent", config_.userAgent);
-
-    // Build header string for JUCE URL API
-    juce::String headerString;
-    for (auto& key : headers.getAllKeys())
-        headerString += key + ": " + headers[key] + "\r\n";
-
-    int statusCode = 0;
-    auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-                       .withExtraHeaders(headerString)
-                       .withStatusCode(&statusCode)
-                       .withConnectionTimeoutMs(
-                           config_.connectionTimeoutMs > 0 ? config_.connectionTimeoutMs : 0);
-
-    auto stream = url.createInputStream(options);
-
-    response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
-
-    if (stream == nullptr) {
-        response.error = "Failed to connect to " + getEndpointUrl();
+    HttpPost post(getEndpointUrl(), buildRequestBody(request), getHeaders(), config_,
+                  request.cancellation);
+    if (!post.isConnected() || !post.succeeded()) {
+        response.error = post.describeFailure(getEndpointUrl());
+        response.wallSeconds = secondsSince(startTime);
         return response;
     }
 
-    auto responseText = stream->readEntireStreamAsString();
-
-    if (statusCode < 200 || statusCode >= 300) {
-        response.error = "HTTP " + juce::String(statusCode) + ": " + responseText.substring(0, 500);
-        return response;
-    }
-
-    response = parseResponseBody(responseText);
-    response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
+    const auto responseText = post.stream().readEntireStreamAsString();
+    if (post.wasCancelled())
+        response.error = "Cancelled";
+    else
+        response = parseResponseBody(responseText);
+    response.wallSeconds = secondsSince(startTime);
     return response;
 }
 
@@ -93,41 +163,16 @@ Response LLMClient::sendStreamingRequest(const Request& request, StreamCallback 
 Response LLMClient::sendStreamingRequestDetailed(const Request& request,
                                                  StreamDeltaCallback onDelta) const {
     Response response;
-    auto startTime = juce::Time::getMillisecondCounterHiRes();
+    const auto startTime = juce::Time::getMillisecondCounterHiRes();
 
-    auto body = buildStreamingRequestBody(request);
-    auto url = juce::URL(getStreamingEndpointUrl()).withPOSTData(body);
-    auto headers = getHeaders();
-
-    // Inject User-Agent if configured
-    if (config_.userAgent.isNotEmpty() && !headers.containsKey("User-Agent"))
-        headers.set("User-Agent", config_.userAgent);
-
-    juce::String headerString;
-    for (auto& key : headers.getAllKeys())
-        headerString += key + ": " + headers[key] + "\r\n";
-
-    int statusCode = 0;
-    auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-                       .withExtraHeaders(headerString)
-                       .withStatusCode(&statusCode)
-                       .withConnectionTimeoutMs(
-                           config_.connectionTimeoutMs > 0 ? config_.connectionTimeoutMs : 0);
-
-    auto stream = url.createInputStream(options);
-
-    if (stream == nullptr) {
-        response.error = "Failed to connect to " + getEndpointUrl();
-        response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
+    HttpPost post(getStreamingEndpointUrl(), buildStreamingRequestBody(request), getHeaders(),
+                  config_, request.cancellation);
+    if (!post.isConnected() || !post.succeeded()) {
+        response.error = post.describeFailure(getEndpointUrl());
+        response.wallSeconds = secondsSince(startTime);
         return response;
     }
-
-    if (statusCode < 200 || statusCode >= 300) {
-        auto errText = stream->readEntireStreamAsString();
-        response.error = "HTTP " + juce::String(statusCode) + ": " + errText.substring(0, 500);
-        response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
-        return response;
-    }
+    auto& stream = post.stream();
 
     // Read SSE stream line by line
     StreamAccumulator accumulator;
@@ -136,9 +181,9 @@ Response LLMClient::sendStreamingRequestDetailed(const Request& request,
     // Read into a byte buffer, convert complete lines as UTF-8
     std::vector<char> rawLineBuffer;
 
-    while (!stream->isExhausted() && !cancelled) {
+    while (!stream.isExhausted() && !cancelled) {
         char c;
-        if (stream->read(&c, 1) != 1)
+        if (stream.read(&c, 1) != 1)
             break;
 
         if (c == '\n') {
@@ -146,6 +191,9 @@ Response LLMClient::sendStreamingRequestDetailed(const Request& request,
                 juce::String::fromUTF8(rawLineBuffer.data(), static_cast<int>(rawLineBuffer.size()))
                     .trim();
             rawLineBuffer.clear();
+
+            if (post.wasCancelled())
+                break;
 
             if (line.startsWith("data: ")) {
                 auto data = line.substring(6).trim();
@@ -166,9 +214,9 @@ Response LLMClient::sendStreamingRequestDetailed(const Request& request,
     }
 
     response = accumulator.finish();
-    response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
+    response.wallSeconds = secondsSince(startTime);
 
-    if (cancelled) {
+    if (cancelled || post.wasCancelled()) {
         response.error = "Cancelled";
         response.success = false;
     }

@@ -12,6 +12,11 @@ juce::var resultResponse(const ToolResult& result) {
         response->setProperty("result", result.content);
     return juce::var(response);
 }
+
+/** Gemini leaves `args` out of a call that has none. */
+juce::var callArguments(const juce::var& function) {
+    return function["args"].isVoid() ? juce::var(new juce::DynamicObject()) : function["args"];
+}
 }  // namespace geminiDetail
 
 juce::String GeminiClient::buildRequestBody(const Request& request) const {
@@ -181,7 +186,7 @@ Response GeminiClient::parseResponseBody(const juce::String& jsonString) const {
                             call.id = (responseId.isNotEmpty() ? responseId : "gemini-call") + "-" +
                                       juce::String(callIndex);
                         call.name = function["name"].toString();
-                        call.arguments = function["args"];
+                        call.arguments = geminiDetail::callArguments(function);
                         call.rawArguments = juce::JSON::toString(call.arguments);
                         if (!part["thoughtSignature"].isVoid()) {
                             auto* providerData = new juce::DynamicObject();
@@ -236,6 +241,15 @@ juce::String GeminiClient::parseStreamChunk(const juce::String& dataLine) const 
 std::vector<StreamDelta> GeminiClient::parseStreamDeltas(const juce::String& dataLine) const {
     std::vector<StreamDelta> result;
     auto json = juce::JSON::parse(dataLine);
+    if (const auto usage = json["usageMetadata"]; usage.isObject()) {
+        StreamDelta info;
+        info.type = StreamDeltaType::ResponseInfo;
+        info.inputTokens = static_cast<int>(usage["promptTokenCount"]);
+        info.outputTokens = static_cast<int>(usage["candidatesTokenCount"]);
+        info.totalTokens = static_cast<int>(usage["totalTokenCount"]);
+        result.push_back(std::move(info));
+    }
+
     auto* candidates = json["candidates"].getArray();
     if (candidates == nullptr || candidates->isEmpty())
         return result;
@@ -273,7 +287,7 @@ std::vector<StreamDelta> GeminiClient::parseStreamDeltas(const juce::String& dat
             StreamDelta arguments;
             arguments.type = StreamDeltaType::ToolCallArguments;
             arguments.toolCallIndex = callIndex;
-            arguments.argumentsDelta = juce::JSON::toString(function["args"]);
+            arguments.argumentsDelta = juce::JSON::toString(geminiDetail::callArguments(function));
             result.push_back(std::move(arguments));
             ++callIndex;
         }

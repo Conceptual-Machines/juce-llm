@@ -15,6 +15,7 @@ class OpenAIChatClient : public LLMClient {
     }
 
     juce::String buildRequestBody(const Request& request) const override;
+    juce::String buildStreamingRequestBody(const Request& request) const override;
     juce::String getEndpointUrl() const override;
     juce::StringPairArray getHeaders() const override;
     Response parseResponseBody(const juce::String& jsonString) const override;

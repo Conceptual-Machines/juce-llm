@@ -4,6 +4,8 @@
 
 #include "juce_llm.h"
 
+#include <thread>
+
 #include "llm/LLMClient.cpp"
 #include "llm/LLMClientFactory.cpp"
 #include "llm/LLMTypes.cpp"

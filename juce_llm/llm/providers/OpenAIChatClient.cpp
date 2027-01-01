@@ -153,6 +153,16 @@ juce::String OpenAIChatClient::buildRequestBody(const Request& request) const {
     return juce::JSON::toString(juce::var(payload), true);
 }
 
+// A stream reports no token counts unless it is asked to. Asked only with tools, where an agent
+// run has a token budget, so a server that refuses the option still serves plain streams.
+juce::String OpenAIChatClient::buildStreamingRequestBody(const Request& request) const {
+    auto body = LLMClient::buildStreamingRequestBody(request);
+    const auto lastBrace = body.lastIndexOfChar('}');
+    if (request.tools.empty() || lastBrace < 0)
+        return body;
+    return body.substring(0, lastBrace) + ",\n\"stream_options\": {\"include_usage\": true}\n}";
+}
+
 juce::String OpenAIChatClient::getEndpointUrl() const {
     return config_.baseUrl + "/chat/completions";
 }
@@ -203,6 +213,15 @@ Response OpenAIChatClient::parseResponseBody(const juce::String& jsonString) con
 std::vector<StreamDelta> OpenAIChatClient::parseStreamDeltas(const juce::String& dataLine) const {
     std::vector<StreamDelta> result;
     auto json = juce::JSON::parse(dataLine);
+    if (const auto usage = json["usage"]; usage.isObject()) {
+        StreamDelta info;
+        info.type = StreamDeltaType::ResponseInfo;
+        info.inputTokens = static_cast<int>(usage["prompt_tokens"]);
+        info.outputTokens = static_cast<int>(usage["completion_tokens"]);
+        info.totalTokens = static_cast<int>(usage["total_tokens"]);
+        result.push_back(std::move(info));
+    }
+
     auto* choices = json["choices"].getArray();
     if (choices == nullptr || choices->isEmpty())
         return result;
