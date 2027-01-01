@@ -126,6 +126,28 @@ struct ProviderConfig {
 };
 
 //==============================================================================
+/** Asks the app whether to stop. A default token never asks to. While a request
+    is in flight the check runs on another thread, so it must be thread-safe. */
+class CancellationToken {
+  public:
+    using Check = std::function<bool()>;
+
+    CancellationToken() = default;
+    explicit CancellationToken(Check check) : check_(std::move(check)) {}
+
+    bool canBeCancelled() const {
+        return check_ != nullptr;
+    }
+
+    bool isCancellationRequested() const {
+        return check_ && check_();
+    }
+
+  private:
+    Check check_;
+};
+
+//==============================================================================
 struct Request {
     juce::String systemPrompt;
     juce::String userMessage;
@@ -161,8 +183,8 @@ struct Request {
 
     /** Prior conversation turns for stateless providers (Anthropic / OpenAI Chat /
         Gemini). Emitted before `userMessage`, which is the current user turn.
-        OpenAI Responses chains via `previousResponseId` and reads only pending
-        tool-result turns after the last assistant response. */
+        OpenAI Responses chains via `previousResponseId` and then reads only the
+        turns after the last assistant response; with no id it gets them all. */
     std::vector<Message> messages;
 
     /** For the OpenAI Responses API only: the `id` of the previous response.
@@ -170,6 +192,10 @@ struct Request {
         so only `userMessage` is sent as the new input. Ignored by stateless
         providers. */
     juce::String previousResponseId;
+
+    /** Ends the request while it is connecting, waiting or streaming. The
+        response then fails with the error "Cancelled". */
+    CancellationToken cancellation;
 };
 
 //==============================================================================
@@ -220,7 +246,14 @@ using ResponseCallback = std::function<void(Response)>;
 /** Called for each token/chunk during streaming. Return false to cancel. */
 using StreamCallback = std::function<bool(const juce::String& token)>;
 
-enum class StreamDeltaType { Text, ToolCallStart, ToolCallArguments, ToolCallEnd, Thinking };
+enum class StreamDeltaType {
+    Text,
+    ToolCallStart,
+    ToolCallArguments,
+    ToolCallEnd,
+    Thinking,
+    ResponseInfo  // the response id and token counts, as far as the provider has sent them
+};
 
 /** Provider-neutral streaming event. `toolCallIndex` correlates interleaved
     parallel calls; argument fragments are concatenated in arrival order. */
@@ -232,6 +265,10 @@ struct StreamDelta {
     juce::String toolName;
     juce::String argumentsDelta;
     juce::var providerData;
+    juce::String responseId;
+    int inputTokens = -1;
+    int outputTokens = -1;
+    int totalTokens = -1;
 };
 
 using StreamDeltaCallback = std::function<bool(const StreamDelta&)>;
@@ -245,6 +282,10 @@ class StreamAccumulator {
 
   private:
     juce::String text_;
+    juce::String responseId_;
+    int inputTokens_ = -1;
+    int outputTokens_ = -1;
+    int totalTokens_ = -1;
     std::vector<int> toolCallIndices_;
     std::vector<ToolCall> toolCalls_;
 };

@@ -149,6 +149,18 @@ void StreamAccumulator::add(const StreamDelta& delta) {
     // Shown while it streams; the response carries only text and tool calls.
     if (delta.type == StreamDeltaType::Thinking)
         return;
+    // Counts are running totals, and a provider may send each in its own event.
+    if (delta.type == StreamDeltaType::ResponseInfo) {
+        if (delta.responseId.isNotEmpty())
+            responseId_ = delta.responseId;
+        if (delta.inputTokens >= 0)
+            inputTokens_ = delta.inputTokens;
+        if (delta.outputTokens >= 0)
+            outputTokens_ = delta.outputTokens;
+        if (delta.totalTokens >= 0)
+            totalTokens_ = delta.totalTokens;
+        return;
+    }
 
     auto index = std::find(toolCallIndices_.begin(), toolCallIndices_.end(), delta.toolCallIndex);
     if (index == toolCallIndices_.end()) {
@@ -171,6 +183,12 @@ Response StreamAccumulator::finish() const {
     Response response;
     response.text = text_.trim();
     response.toolCalls = toolCalls_;
+    response.id = responseId_;
+    response.inputTokens = inputTokens_;
+    response.outputTokens = outputTokens_;
+    response.totalTokens = totalTokens_;
+    if (totalTokens_ < 0 && inputTokens_ >= 0 && outputTokens_ >= 0)
+        response.totalTokens = inputTokens_ + outputTokens_;
 
     for (auto& call : response.toolCalls) {
         if (call.rawArguments.isEmpty())

@@ -240,6 +240,15 @@ std::vector<StreamDelta> AnthropicClient::parseStreamDeltas(const juce::String& 
             delta.argumentsDelta = json["delta"]["partial_json"].toString();
             result.push_back(std::move(delta));
         }
+    } else if (type == "message_start" || type == "message_delta") {
+        const auto usage = type == "message_start" ? json["message"]["usage"] : json["usage"];
+        StreamDelta info;
+        info.type = StreamDeltaType::ResponseInfo;
+        if (usage.hasProperty("input_tokens"))
+            info.inputTokens = static_cast<int>(usage["input_tokens"]);
+        if (usage.hasProperty("output_tokens"))
+            info.outputTokens = static_cast<int>(usage["output_tokens"]);
+        result.push_back(std::move(info));
     }
     return result;
 }

@@ -20,6 +20,32 @@ ToolCall parseCall(const juce::var& value) {
         call.error = "Malformed tool arguments: " + call.rawArguments.substring(0, 200);
     return call;
 }
+
+void appendInputItems(juce::Array<juce::var>& input, const Message& message) {
+    if (message.content.isNotEmpty()) {
+        auto* item = new juce::DynamicObject();
+        item->setProperty("role", message.role);
+        item->setProperty("content", message.content);
+        input.add(juce::var(item));
+    }
+    for (const auto& call : message.toolCalls) {
+        auto* item = new juce::DynamicObject();
+        item->setProperty("type", "function_call");
+        item->setProperty("call_id", call.id);
+        item->setProperty("name", call.name);
+        item->setProperty("arguments", call.rawArguments.isNotEmpty()
+                                           ? call.rawArguments
+                                           : juce::JSON::toString(call.arguments));
+        input.add(juce::var(item));
+    }
+    for (const auto& result : message.toolResults) {
+        auto* item = new juce::DynamicObject();
+        item->setProperty("type", "function_call_output");
+        item->setProperty("call_id", result.callId);
+        item->setProperty("output", resultContent(result));
+        input.add(juce::var(item));
+    }
+}
 }  // namespace openAIResponsesDetail
 
 juce::String OpenAIResponsesClient::buildRequestBody(const Request& request) const {
@@ -27,38 +53,25 @@ juce::String OpenAIResponsesClient::buildRequestBody(const Request& request) con
     payload->setProperty("model", config_.model);
     payload->setProperty("instructions", request.systemPrompt);
 
-    juce::Array<juce::var> pendingInput;
-    auto lastAssistant = request.messages.rend();
-    for (auto it = request.messages.rbegin(); it != request.messages.rend(); ++it) {
-        if (it->role == "assistant") {
-            lastAssistant = it;
-            break;
-        }
-    }
-    if (lastAssistant != request.messages.rend()) {
-        for (auto it = lastAssistant.base(); it != request.messages.end(); ++it) {
-            if (it->role != "tool")
-                continue;
-            for (const auto& result : it->toolResults) {
-                auto* output = new juce::DynamicObject();
-                output->setProperty("type", "function_call_output");
-                output->setProperty("call_id", result.callId);
-                output->setProperty("output", openAIResponsesDetail::resultContent(result));
-                pendingInput.add(juce::var(output));
-            }
-        }
-    }
+    // The server holds everything up to its last response, so a chained request sends only what
+    // came after it. With no response to chain from, the whole history goes.
+    auto firstPending = request.messages.begin();
+    if (request.previousResponseId.isNotEmpty())
+        firstPending =
+            std::find_if(request.messages.rbegin(), request.messages.rend(), [](const Message& m) {
+                return m.role == "assistant";
+            }).base();
 
-    if (!pendingInput.isEmpty()) {
-        if (request.userMessage.isNotEmpty()) {
-            auto* user = new juce::DynamicObject();
-            user->setProperty("role", "user");
-            user->setProperty("content", request.userMessage);
-            pendingInput.add(juce::var(user));
-        }
-        payload->setProperty("input", pendingInput);
-    } else {
+    juce::Array<juce::var> input;
+    for (auto message = firstPending; message != request.messages.end(); ++message)
+        openAIResponsesDetail::appendInputItems(input, *message);
+
+    if (input.isEmpty()) {
         payload->setProperty("input", request.userMessage);
+    } else {
+        if (request.userMessage.isNotEmpty())
+            openAIResponsesDetail::appendInputItems(input, {"user", request.userMessage});
+        payload->setProperty("input", input);
     }
 
     // Stateful multi-turn: chain off the prior response so the server retains
@@ -262,6 +275,17 @@ std::vector<StreamDelta> OpenAIResponsesClient::parseStreamDeltas(
         delta.toolCallIndex = static_cast<int>(json["output_index"]);
         delta.argumentsDelta = json["delta"].toString();
         result.push_back(std::move(delta));
+    } else if (type == "response.completed" || type == "response.incomplete") {
+        const auto completed = json["response"];
+        StreamDelta info;
+        info.type = StreamDeltaType::ResponseInfo;
+        info.responseId = completed["id"].toString();
+        if (const auto usage = completed["usage"]; usage.isObject()) {
+            info.inputTokens = static_cast<int>(usage["input_tokens"]);
+            info.outputTokens = static_cast<int>(usage["output_tokens"]);
+            info.totalTokens = static_cast<int>(usage["total_tokens"]);
+        }
+        result.push_back(std::move(info));
     } else if (type == "response.function_call_arguments.done") {
         StreamDelta delta;
         delta.type = StreamDeltaType::ToolCallEnd;

@@ -119,6 +119,8 @@ request.userMessage = {};
 response = client->continueConversation (conversation, request);
 ```
 
+To run such rounds until the work is done, see [Agents](#agents).
+
 Assistant calls and tool results survive `Conversation::toVar()` / `fromVar()`. For streaming agent
 loops, use `sendStreamingRequestDetailed()` to receive `StreamDelta` events; the returned
 `Response` contains assembled calls even when argument JSON arrived in fragments or calls were
@@ -127,6 +129,15 @@ interleaved.
 `Request::grammar` remains a constrained-output mechanism. OpenAI Responses maps it to a custom
 grammar tool internally, but it is returned as response text and never as an executable
 `ToolCall`.
+
+### Cancelling a request
+
+A request blocks its thread. To stop one from elsewhere, give it a token. The check runs on another
+thread, and the response fails with the error `Cancelled`:
+
+```cpp
+request.cancellation = llm::CancellationToken ([&] { return stopPressed.load(); });
+```
 
 ### Data interface
 
@@ -143,6 +154,84 @@ auto headers = client->getHeaders();                  // StringPairArray
 
 auto response = client->parseResponseBody (jsonResponseString);
 ```
+
+## Agents
+
+`juce_agents` is a second module in this repository: a bounded agent loop on top of `juce_llm`. You
+give it a model, tools and a budget. It calls the model, runs the tool calls, returns the results,
+and stops when the model answers or a limit is reached. Apps that only want model calls don't link
+it.
+
+```cpp
+#include <juce_agents/juce_agents.h>
+
+using namespace llm::agents;
+
+// Runs the calls. Arguments come from the model, so check them here.
+class TodoTools : public ToolExecutor
+{
+public:
+    ToolOutcome execute (const ToolCallRequest& request, const llm::CancellationToken&) override
+    {
+        if (request.call.name == "todo.list")
+            return { .result = juce::var (todos.joinIntoString ("\n")) };
+
+        const auto text = request.call.arguments["text"].toString();
+        if (text.isEmpty())
+            return { .result = std::unexpected (ToolError { "invalid_text", "The text is empty", {} }) };
+
+        todos.add (text);
+        return { .result = "Added" };
+    }
+
+    juce::StringArray todos;
+};
+
+juce::String planTheParty (const llm::LLMClient& client, std::atomic<bool>& stopPressed)
+{
+    const AgentDefinition agent {
+        .id = "todo",
+        .systemPrompt = "Act by calling tools. When the work is done, reply with a short summary.",
+        .tools = {
+            { .definition = { "todo.list", "List the todos", llm::Schema::object ({}) } },
+            { .definition = { "todo.add", "Add a todo",
+                              llm::Schema::object ({ { "text", llm::Schema::string() } }) },
+              .access = ToolAccess::Mutation },
+        },
+        .budget = { .maxSteps = 6, .maxMutations = 10 },
+    };
+
+    TodoTools tools;
+    LlmToolModel model (client, { .onText = [] (const juce::String& text) { DBG (text); return true; } });
+    AgentRuntime runtime (model, tools, {
+        .approve = [] (const ApprovalRequest& request) -> ApprovalDecision {
+            return { .approved = request.call.name == "todo.add", .reason = "Only todos" };
+        },
+    });
+
+    // Blocks until the run ends, so call it from a background thread.
+    const auto result = runtime.run (agent, { .userMessage = "Plan a party" },
+                                     llm::CancellationToken ([&] { return stopPressed.load(); }));
+
+    return result.completed() ? result.finalText
+                              : "Stopped: " + result.detail;
+}
+```
+
+- **Every run ends with a reason.** `result.reason` tells a finished run from a cancel, a model
+  error, and each limit: steps, tokens, mutations, wall time and repeated calls. `result.trace` has
+  every step with its calls and their outcomes.
+- **Errors go back to the model.** A tool that fails, a refused approval and a call the agent may not
+  make become error results, which the model can correct or explain. They don't end the run.
+- **Cancelling reaches the request.** A cancel and the time limit also end a model request in
+  flight, within about a second.
+- **The conversation stays valid.** After any ending, pass `result.conversation` to the next run to
+  go on from there.
+- **Revisions are optional.** If your document has a version number, return it as
+  `ToolOutcome::revision`. The loop passes the newest one to each call, and uses it to tell a
+  repeated call from one made after a change.
+- **`Hooks::open`** chooses how a run starts. A small local model can make the calls for a common
+  request without asking the large one (`RunPlan`), or offer it fewer tools (`OfferOnly`).
 
 ## Local llama-server
 
@@ -162,16 +251,18 @@ auto client = llm::LLMClientFactory::create (config);
 
 ```cmake
 add_subdirectory(path/to/juce-llm)
-target_link_libraries(MyTarget PRIVATE juce_llm)
+target_link_libraries(MyTarget PRIVATE juce_llm)      # model calls
+target_link_libraries(MyTarget PRIVATE juce_agents)   # and the agent loop
 ```
 
 ### As a JUCE module
 
 Add the `juce_llm` folder to your module search paths. The module depends only on `juce_core`.
+`juce_agents` is the same, and depends on `juce_core` and `juce_llm`.
 
 ## Requirements
 
-- C++20
+- C++20 for `juce_llm`, C++23 for `juce_agents` (GCC 13, Clang 18 with libc++, or later)
 - JUCE 7+
 
 ## License

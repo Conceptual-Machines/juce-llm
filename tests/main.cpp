@@ -455,6 +455,102 @@ void testToolCalls() {
               malformedResponse.text.isEmpty());
 }
 
+void testStreamedResponseInfo() {
+    printHeader("Streamed response ids and token counts");
+
+    const auto streamed = [](llm::Provider provider, std::initializer_list<const char*> chunks) {
+        auto client = llm::LLMClientFactory::create(toolTestConfig(provider));
+        llm::StreamAccumulator stream;
+        for (const auto* chunk : chunks)
+            for (const auto& delta : client->parseStreamDeltas(chunk))
+                stream.add(delta);
+        return stream.finish();
+    };
+
+    auto response = streamed(
+        llm::Provider::OpenAIChat,
+        {R"({"choices":[{"delta":{"content":"Hi"}}],"usage":null})",
+         R"({"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}})"});
+    check("OpenAI Chat", response.success && response.text == "Hi" && response.totalTokens == 9);
+
+    response = streamed(
+        llm::Provider::OpenAIResponses,
+        {R"({"type":"response.output_text.delta","delta":"Hi"})",
+         R"({"type":"response.completed","response":{"id":"resp-1","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}})"});
+    check("OpenAI Responses", response.id == "resp-1" && response.totalTokens == 9);
+
+    response = streamed(
+        llm::Provider::Anthropic,
+        {R"({"type":"message_start","message":{"usage":{"input_tokens":7,"output_tokens":1}}})",
+         R"({"type":"message_delta","delta":{},"usage":{"output_tokens":5}})"});
+    check("Anthropic",
+          response.inputTokens == 7 && response.outputTokens == 5 && response.totalTokens == 12);
+
+    response = streamed(
+        llm::Provider::Gemini,
+        {R"({"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":2,"totalTokenCount":9}})"});
+    check("Gemini", response.totalTokens == 9);
+
+    auto client = llm::LLMClientFactory::create(toolTestConfig(llm::Provider::OpenAIChat));
+    llm::Request request;
+    request.userMessage = "Hi";
+    const auto options = [&] {
+        return juce::JSON::parse(client->buildStreamingRequestBody(request))["stream_options"];
+    };
+    check("OpenAI Chat sends no stream options without tools", options().isVoid());
+    request.tools = {toolTestDefinition()};
+    check("OpenAI Chat asks for token counts with tools",
+          static_cast<bool>(options()["include_usage"]));
+}
+
+void testResponsesHistory() {
+    printHeader("OpenAI Responses history");
+
+    llm::ToolCall call;
+    call.id = "call-1";
+    call.name = "get_weather";
+    call.rawArguments = R"({"city":"London"})";
+    llm::Message assistant("assistant", "Checking");
+    assistant.toolCalls.push_back(call);
+
+    llm::Request request;
+    request.messages = {{"user", "Weather?"}, assistant};
+    llm::Message results;
+    results.role = "tool";
+    results.toolResults.emplace_back("call-1", "get_weather", "sunny");
+    request.messages.push_back(results);
+    request.userMessage = "And now?";
+
+    auto client = llm::LLMClientFactory::create(toolTestConfig(llm::Provider::OpenAIResponses));
+    auto input = juce::JSON::parse(client->buildRequestBody(request))["input"];
+    check("sends all of it with no response to chain from",
+          input.size() == 5 && input[0]["content"].toString() == "Weather?" &&
+              input[2]["type"].toString() == "function_call" &&
+              input[3]["type"].toString() == "function_call_output" &&
+              input[4]["content"].toString() == "And now?");
+
+    request.previousResponseId = "resp-1";
+    request.messages.push_back({"user", "Unanswered"});
+    input = juce::JSON::parse(client->buildRequestBody(request))["input"];
+    check("sends what came after the response it chains from",
+          input.size() == 3 && input[0]["call_id"].toString() == "call-1" &&
+              input[1]["content"].toString() == "Unanswered");
+}
+
+void testGeminiCallWithoutArguments() {
+    printHeader("Gemini call without arguments");
+
+    auto client = llm::LLMClientFactory::create(toolTestConfig(llm::Provider::Gemini));
+    const auto* body =
+        R"({"candidates":[{"content":{"parts":[{"functionCall":{"name":"list_items"}}]}}]})";
+    check("parsed", client->parseResponseBody(body).toolCalls[0].arguments.isObject());
+
+    llm::StreamAccumulator stream;
+    for (const auto& delta : client->parseStreamDeltas(body))
+        stream.add(delta);
+    check("streamed", stream.finish().toolCalls[0].isValid());
+}
+
 void testModelCatalog() {
     printHeader("Model catalog");
 
@@ -634,6 +730,9 @@ int main() {
     testGeminiPayload();
     testGeminiParsing();
     testToolCalls();
+    testStreamedResponseInfo();
+    testResponsesHistory();
+    testGeminiCallWithoutArguments();
     testModelCatalog();
 
     // Live tests (skip if no keys)
