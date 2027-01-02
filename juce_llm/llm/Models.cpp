@@ -5,20 +5,28 @@ namespace {
 // Responses-API OpenAI model; Gemini and DeepSeek accept it.
 const std::vector<ModelInfo> kCatalog = {
     // Anthropic
-    {"claude-fable-5-1", "Claude Fable 5.1", Vendor::Anthropic, Provider::Anthropic,
+    {"claude-fable-5-2", "Claude Fable 5.2", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Frontier, false, false},
-    {"claude-opus-5-5", "Claude Opus 5.5", Vendor::Anthropic, Provider::Anthropic,
+    {"claude-opus-5-6", "Claude Opus 5.6", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Flagship, false, false},
-    {"claude-sonnet-5-5", "Claude Sonnet 5.5", Vendor::Anthropic, Provider::Anthropic,
+    {"claude-sonnet-5-6", "Claude Sonnet 5.6", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Balanced, false, false},
     {"claude-haiku-5-5", "Claude Haiku 5.5", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Fast, false, false},
+    {"claude-fable-5-1", "Claude Fable 5.1", Vendor::Anthropic, Provider::Anthropic,
+     ModelTier::Frontier, false, true},
     {"claude-fable-5", "Claude Fable 5", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Frontier, false, true},
+    {"claude-opus-5-5", "Claude Opus 5.5", Vendor::Anthropic, Provider::Anthropic,
+     ModelTier::Flagship, false, true},
     {"claude-opus-5", "Claude Opus 5", Vendor::Anthropic, Provider::Anthropic, ModelTier::Flagship,
      false, true},
     {"claude-opus-4-8", "Claude Opus 4.8", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Flagship, false, true},
+    {"claude-opus-4-7", "Claude Opus 4.7", Vendor::Anthropic, Provider::Anthropic,
+     ModelTier::Flagship, false, true},
+    {"claude-sonnet-5-5", "Claude Sonnet 5.5", Vendor::Anthropic, Provider::Anthropic,
+     ModelTier::Balanced, false, true},
     {"claude-sonnet-5", "Claude Sonnet 5", Vendor::Anthropic, Provider::Anthropic,
      ModelTier::Balanced, false, true},
     {"claude-sonnet-4-6", "Claude Sonnet 4.6", Vendor::Anthropic, Provider::Anthropic,
@@ -27,21 +35,39 @@ const std::vector<ModelInfo> kCatalog = {
      ModelTier::Fast, true, true},
 
     // OpenAI (Responses API only)
-    {"gpt-6-astra", "GPT-6 Astra", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Frontier,
-     false, false},
-    {"gpt-6.1-sol", "GPT-6.1 Sol", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship,
+    {"gpt-6.3-astra", "GPT-6.3 Astra", Vendor::OpenAI, Provider::OpenAIResponses,
+     ModelTier::Frontier, false, false},
+    {"gpt-6.2-sol", "GPT-6.2 Sol", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship,
      false, false},
     {"gpt-6.1-terra", "GPT-6.1 Terra", Vendor::OpenAI, Provider::OpenAIResponses,
      ModelTier::Balanced, false, false},
     {"gpt-6-luna", "GPT-6 Luna", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Fast, false,
      false},
+    {"gpt-6.2-astra", "GPT-6.2 Astra", Vendor::OpenAI, Provider::OpenAIResponses,
+     ModelTier::Frontier, false, true},
+    {"gpt-6-astra", "GPT-6 Astra", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Frontier,
+     false, true},
+    {"gpt-6.1-sol", "GPT-6.1 Sol", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship,
+     false, true},
+    {"gpt-6-sol", "GPT-6 Sol", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship,
+     false, true},
     {"gpt-5.6-sol", "GPT-5.6 Sol", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship,
      false, true},
     {"gpt-5.6-terra", "GPT-5.6 Terra", Vendor::OpenAI, Provider::OpenAIResponses,
      ModelTier::Balanced, false, true},
     {"gpt-5.6-luna", "GPT-5.6 Luna", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Fast,
      false, true},
+    {"gpt-5.5-pro", "GPT-5.5 Pro", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Frontier,
+     false, true},
     {"gpt-5.5", "GPT-5.5", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship, false,
+     true},
+    {"gpt-5.4-pro", "GPT-5.4 Pro", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Frontier,
+     false, true},
+    {"gpt-5.4", "GPT-5.4", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship, false,
+     true},
+    {"gpt-5.4-mini", "GPT-5.4 mini", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Fast,
+     false, true},
+    {"gpt-5.2", "GPT-5.2", Vendor::OpenAI, Provider::OpenAIResponses, ModelTier::Flagship, false,
      true},
 
     // Google
@@ -136,6 +162,11 @@ bool requiresOpenAIResponsesAPI(const juce::String& modelId) {
         return true;
     return modelId.length() > 1 && modelId[0] == 'o' &&
            juce::CharacterFunctions::isDigit(modelId[1]);
+}
+
+bool usesPromptCacheRetention(const juce::String& modelId) {
+    // OpenAI's prompt caching guide: GPT-5.6 and later take prompt_cache_options instead.
+    return !modelId.startsWith("gpt-5.6") && !modelId.startsWith("gpt-6");
 }
 
 ProviderConfig makeConfig(const ModelInfo& model, const juce::String& apiKey) {

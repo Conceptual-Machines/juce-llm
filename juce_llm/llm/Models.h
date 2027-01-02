@@ -53,6 +53,10 @@ juce::String vendorName(Vendor vendor);
     o-series reasoning models). */
 bool requiresOpenAIResponsesAPI(const juce::String& modelId);
 
+/** Whether an OpenAI model keeps its prompt cache by `prompt_cache_retention`.
+    GPT-5.6 replaced it with a cache that lasts 30 minutes unless told otherwise. */
+bool usesPromptCacheRetention(const juce::String& modelId);
+
 /** A ready ProviderConfig for a catalog model: provider, base URL, model id
     and the temperature gate filled from the entry. */
 ProviderConfig makeConfig(const ModelInfo& model, const juce::String& apiKey);
