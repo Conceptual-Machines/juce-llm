@@ -169,10 +169,11 @@ juce::String OpenAIResponsesClient::buildRequestBody(const Request& request) con
     if (maxTok > 0)
         payload->setProperty("max_output_tokens", maxTok);
 
-    // Prompt caching — bucket by app+agent, retain for 24h
+    // Prompt caching — bucket by app+agent, retain for 24h where the model takes that setting
     if (config_.userAgent.isNotEmpty()) {
         payload->setProperty("prompt_cache_key", config_.userAgent);
-        payload->setProperty("prompt_cache_retention", "24h");
+        if (usesPromptCacheRetention(config_.model))
+            payload->setProperty("prompt_cache_retention", "24h");
     }
 
     return juce::JSON::toString(juce::var(payload), true);

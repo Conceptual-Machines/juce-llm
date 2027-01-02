@@ -170,6 +170,16 @@ void testOpenAIResponsesPayload() {
     check("reasoning effort", body["reasoning"]["effort"].toString() == "minimal");
 
     check("endpoint", client->getEndpointUrl() == "https://api.openai.com/v1/responses");
+
+    config.userAgent = "test";
+    const auto cacheRetention = [&](const char* model) {
+        config.model = model;
+        return juce::JSON::parse(llm::LLMClientFactory::create(config)->buildRequestBody(
+            request))["prompt_cache_retention"];
+    };
+    check("GPT-5.5 keeps its cache for 24h", cacheRetention("gpt-5.5").toString() == "24h");
+    check("GPT-5.6 has no cache retention", cacheRetention("gpt-5.6-sol").isVoid());
+    check("GPT-6 has no cache retention", cacheRetention("gpt-6.2-sol").isVoid());
 }
 
 void testOpenAIResponsesParsing() {
@@ -561,8 +571,8 @@ void testModelCatalog() {
             idsUnique = idsUnique && juce::String(all[i].id) != all[j].id;
     check("ids are unique", idsUnique);
 
-    const auto* sonnet = llm::findModel("claude-sonnet-5-5");
-    check("finds claude-sonnet-5-5", sonnet != nullptr && sonnet->vendor == llm::Vendor::Anthropic);
+    const auto* sonnet = llm::findModel("claude-sonnet-5-6");
+    check("finds claude-sonnet-5-6", sonnet != nullptr && sonnet->vendor == llm::Vendor::Anthropic);
     check("unknown id is nullptr", llm::findModel("not-a-model") == nullptr);
 
     bool openaiOnResponses = true;
@@ -584,8 +594,8 @@ void testModelCatalog() {
             noLegacy = noLegacy && !m.legacy && m.vendor == v;
         check("modelsFor(" + llm::vendorName(v) + ") is current only", noLegacy);
     }
-    check("Anthropic balanced default is Sonnet 5.5",
-          juce::String(llm::defaultModel(llm::Vendor::Anthropic).id) == "claude-sonnet-5-5");
+    check("Anthropic balanced default is Sonnet 5.6",
+          juce::String(llm::defaultModel(llm::Vendor::Anthropic).id) == "claude-sonnet-5-6");
     check("Anthropic fast default is Haiku 5.5",
           juce::String(llm::defaultModel(llm::Vendor::Anthropic, llm::ModelTier::Fast).id) ==
               "claude-haiku-5-5");
@@ -596,10 +606,10 @@ void testModelCatalog() {
     auto config = llm::makeConfig(*sonnet, "sk-test");
     check("makeConfig provider", config.provider == llm::Provider::Anthropic);
     check("makeConfig base url", config.baseUrl == "https://api.anthropic.com/v1");
-    check("makeConfig model", config.model == "claude-sonnet-5-5");
+    check("makeConfig model", config.model == "claude-sonnet-5-6");
     check("makeConfig temperature gate", config.noTemperature);
     auto body = juce::JSON::parse(llm::LLMClientFactory::create(config)->buildRequestBody({}));
-    check("Claude 5.5 payload sends no temperature", !body.hasProperty("temperature"));
+    check("Claude Sonnet 5.6 payload sends no temperature", !body.hasProperty("temperature"));
 
     auto gemini = llm::makeConfig(llm::defaultModel(llm::Vendor::Google), "k");
     check("Gemini keeps temperature", !gemini.noTemperature);
